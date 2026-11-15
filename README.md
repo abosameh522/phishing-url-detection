@@ -27,8 +27,10 @@ Tranco homepages. v2 was rebuilt to avoid those collection artifacts.
 | eval_fresh | **v2** | 766,316 | n/a | n/a | n/a |
 | holdout (final) | **v2** | 154,963 | 0.569 | 0.945 | 0.944 |
 
-| holdout (touched once) | 1% FPR | 0.569 | 0.010 | — | 0.945 |
-| holdout (touched once) | 5% FPR | 0.749 | 0.050 | — | 0.945 |
+| slice | operating point | recall | FPR | ROC-AUC | AP |
+|---|---|---:|---:|---:|---:|
+| holdout (touched once) | 1% FPR | 0.569 | 0.010 | 0.945 | — |
+| holdout (touched once) | 5% FPR | 0.749 | 0.050 | 0.945 | — |
 | holdout (touched once) | AP | — | — | — | 0.944 |
 
 
