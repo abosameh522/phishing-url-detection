@@ -31,3 +31,6 @@ results/slice_*_probs_*.npy
 results/cv_probs_*.npy
 results/v1_checkpoint.joblib
 results/v2_checkpoint.joblib
+
+# Large numpy arrays
+*.npy
