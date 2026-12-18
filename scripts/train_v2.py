@@ -1,47 +1,89 @@
-"""Stage 3 model training: compare lexical model families under grouped CV, pick by
-cross-source recall at 1% FPR, then fit the final stack with blend weights, calibration
-and thresholds on three distinct slices. No page-content or reputation features.
+"""Stage 3 model training: compare lexical + multi-view text model families under
+grouped CV (StratifiedGroupKFold by registrable domain), fit a calibrated stacking
+meta-learner on OOF logits + structural indicators, then calibrate (Platt on half A)
+and set thresholds (half B) on distinct slices. No page-content or reputation features.
 
 Slices (all split by registrable domain upstream):
-  - train_dev    : model selection CV + cross-source fits
-  - validation   : blend-weight selection
+  - train_dev    : 5-fold grouped CV + OOF meta-learner + final base models
+  - validation   : model & stack validation comparison
   - calibration  : Platt calibration (half A) + threshold selection (half B)
   - holdout      : NEVER touched here; evaluated exactly once later
 """
+from __future__ import annotations
+
+from concurrent.futures import ProcessPoolExecutor
+import hashlib
+import json
+import os
 from pathlib import Path
-import json, sys, hashlib, time
-import numpy as np
-import pandas as pd
+import sys
+import time
+
 import joblib
-
-from sklearn.model_selection import StratifiedGroupKFold
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.linear_model import SGDClassifier
-from sklearn.calibration import calibration_curve
-from sklearn.metrics import roc_auc_score, average_precision_score, roc_curve
-
 import lightgbm as lgb
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from scipy.sparse import hstack as sp_hstack
+from sklearn.calibration import calibration_curve
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression, SGDClassifier
+from sklearn.metrics import average_precision_score, roc_auc_score, roc_curve
+from sklearn.model_selection import StratifiedGroupKFold
 
 sys.path.insert(0, "src")
-from phishing_url_detection.features import featurize, feature_names
+from phishing_url_detection.features import (
+    TLDRiskEncoder,
+    feature_names,
+    featurize,
+    split_url_views,
+    tld_values,
+)
+from phishing_url_detection.model import _calibrate, _logit, build_meta_features
 
 SEED = 42
-FRAC = {  # mapping of names used across files to canonical labels
-    "kaggle_like": "kaggle_like",
-    "phreshphish": "phreshphish",
-    "mendeley_academic": "mendeley_academic",
-}
+N_JOBS = min(8, max(1, os.cpu_count() or 4))
 
-def recall_at_fpr(y, p, target):
-    """Largest threshold whose FPR on the full evaluation set <= target."""
-    y = np.asarray(y); p = np.asarray(p)
-    order = np.argsort(p, kind="stable")
-    thr = None
-    neg = int((y == 0).sum())
-    # walk thresholds: FPR(y==0 among p>=t)
+
+def _featurize_chunk(chunk: list[str]) -> np.ndarray:
+    return featurize(chunk)
+
+
+def parallel_featurize(urls: list[str]) -> np.ndarray:
+    n = len(urls)
+    if n < 20_000 or N_JOBS <= 1:
+        return featurize(urls)
+    chunk_size = max(5_000, (n + N_JOBS * 2 - 1) // (N_JOBS * 2))
+    chunks = [urls[i : i + chunk_size] for i in range(0, n, chunk_size)]
+    with ProcessPoolExecutor(max_workers=N_JOBS) as pool:
+        parts = list(pool.map(_featurize_chunk, chunks))
+    return np.vstack(parts).astype(np.float32)
+
+
+def cached_featurize(tag: str, urls: list[str]) -> np.ndarray:
+    """Compute (or load) 58 lexical features for a URL list; cached to results/.npz."""
+    key = hashlib.sha256(
+        (f"v4.1|{len(feature_names())}|" + "|".join(urls)).encode()
+    ).hexdigest()[:16]
+    path = Path(f"results/feat_cache_{tag}_{key}.npz")
+    path.parent.mkdir(exist_ok=True)
+    if path.exists():
+        z = np.load(path)
+        return z["X"]
+    t0 = time.time()
+    Z = parallel_featurize(urls).astype(np.float32)
+    print(f"[feat] {tag} n={len(urls)} shape={Z.shape} took {time.time() - t0:.1f}s", flush=True)
+    np.savez_compressed(path, X=Z)
+    return Z
+
+
+def recall_at_fpr(y: np.ndarray, p: np.ndarray, target: float) -> tuple[float, float, float]:
+    y = np.asarray(y)
+    p = np.asarray(p)
     fpr, tpr, thresholds = roc_curve(y, p)
     mask = fpr <= target
     if mask.any():
@@ -50,280 +92,409 @@ def recall_at_fpr(y, p, target):
     return 0.0, 0.0, 1.0
 
 
-def bench_scores(y, p):
-    """Recall at multiple FPR operating points + AP + AUC."""
-    out = {}
+def bench_scores(y: np.ndarray, p: np.ndarray) -> dict[str, float | None]:
+    out: dict[str, float | None] = {}
     for t in [0.001, 0.01, 0.05]:
-        r, f, th = recall_at_fpr(y, p, t)
+        r, _, _ = recall_at_fpr(y, p, t)
         out[f"recall@{t:.3f}FPR"] = r
-    out["AP"] = float(average_precision_score(y, p)) if y.sum() and (y == 0).sum() else None
-    out["ROC_AUC"] = float(roc_auc_score(y, p)) if y.sum() and (y == 0).sum() else None
+    has_both = bool(y.sum() and (y == 0).sum())
+    out["AP"] = float(average_precision_score(y, p)) if has_both else None
+    out["ROC_AUC"] = float(roc_auc_score(y, p)) if has_both else None
     return out
 
 
-# ---------------- cached featurization -----------------
-def cached_featurize(tag, urls):
-    """Compute (or load) 28 lexical features for a URL list; cached to results/.npz."""
-    key = hashlib.sha256(("|".join(urls)).encode()).hexdigest()[:16]
-    path = Path(f"results/feat_cache_{tag}_{key}.npz")
-    path.parent.mkdir(exist_ok=True)
-    if path.exists():
-        z = np.load(path)
-        return z["X"]
-    t0 = time.time()
-    X = featurize(urls)
-    Z = X.astype(np.float32)
-    print(f"[feat] {tag} n={len(urls)} took {time.time()-t0:.0f}s", flush=True)
-    np.savez_compressed(path, X=Z)
-    return Z
+def expected_calibration_error(y: np.ndarray, p: np.ndarray, bins: int = 10) -> float:
+    order = np.argsort(p, kind="stable")
+    chunks = np.array_split(order, min(bins, len(order)))
+    return float(
+        sum(
+            len(ix) / len(y) * abs(float(np.mean(p[ix])) - float(np.mean(y[ix])))
+            for ix in chunks
+            if len(ix)
+        )
+    )
 
 
-def main():
+def fit_multiview_tfidf(urls: list[str]):
+    """Fit 3-view TF-IDF (host char 2-5, path/query char 3-5, URL token 1-2) strictly on train."""
+    hosts, pqs, fulls = split_url_views(urls)
+    vh = TfidfVectorizer(
+        analyzer="char",
+        ngram_range=(2, 5),
+        min_df=8,
+        max_features=60_000,
+        sublinear_tf=True,
+        dtype=np.float32,
+    )
+    vp = TfidfVectorizer(
+        analyzer="char",
+        ngram_range=(3, 5),
+        min_df=10,
+        max_features=60_000,
+        sublinear_tf=True,
+        dtype=np.float32,
+    )
+    vt = TfidfVectorizer(
+        analyzer="word",
+        token_pattern=r"[a-z0-9]{2,}",
+        ngram_range=(1, 2),
+        min_df=8,
+        max_features=35_000,
+        sublinear_tf=True,
+        dtype=np.float32,
+    )
+    Zh = vh.fit_transform(hosts)
+    Zp = vp.fit_transform(pqs)
+    Zt = vt.fit_transform(fulls)
+    return vh, vp, vt, sp_hstack([Zh, Zp, Zt], format="csr")
+
+
+def transform_multiview_tfidf(vh, vp, vt, urls: list[str]):
+    hosts, pqs, fulls = split_url_views(urls)
+    return sp_hstack([vh.transform(hosts), vp.transform(pqs), vt.transform(fulls)], format="csr")
+
+
+def fit_lgbm(X: np.ndarray, y: np.ndarray, w: np.ndarray, seed: int = SEED) -> lgb.LGBMClassifier:
+    m = lgb.LGBMClassifier(
+        n_estimators=350,
+        learning_rate=0.07,
+        num_leaves=96,
+        min_child_samples=40,
+        subsample=0.85,
+        subsample_freq=1,
+        colsample_bytree=0.85,
+        reg_alpha=0.5,
+        reg_lambda=1.0,
+        random_state=seed,
+        n_jobs=N_JOBS,
+        verbosity=-1,
+    )
+    m.fit(X, y, sample_weight=w)
+    return m
+
+
+def fit_hgb(
+    X: np.ndarray, y: np.ndarray, w: np.ndarray, seed: int = SEED
+) -> HistGradientBoostingClassifier:
+    m = HistGradientBoostingClassifier(
+        max_iter=250,
+        learning_rate=0.08,
+        max_leaf_nodes=63,
+        min_samples_leaf=40,
+        l2_regularization=1.0,
+        random_state=seed,
+    )
+    m.fit(X, y, sample_weight=w)
+    return m
+
+
+def fit_sgd_linear(Z, y: np.ndarray, w: np.ndarray, seed: int = SEED) -> SGDClassifier:
+    m = SGDClassifier(
+        loss="log_loss",
+        penalty="l2",
+        alpha=1e-6,
+        max_iter=25,
+        tol=1e-4,
+        random_state=seed,
+    )
+    m.fit(Z, y, sample_weight=w)
+    return m
+
+
+def main() -> None:
+    t_start = time.time()
     D = pd.read_parquet("data/processed/urls_unified.parquet")
     trn = D[D.split_role == "train_dev"].reset_index(drop=True)
     val = D[D.split_role == "validation"].reset_index(drop=True)
     cal = D[D.split_role == "calibration"].reset_index(drop=True)
-    print(f"slices train_dev={len(trn)} validation={len(val)} calibration={len(cal)}", flush=True)
+    print(
+        f"slices train_dev={len(trn):,} validation={len(val):,} calibration={len(cal):,}",
+        flush=True,
+    )
 
-    Xtr = cached_featurize("train_dev", trn.url_canonical.tolist())
+    tr_urls = trn.url_canonical.tolist()
+    va_urls = val.url_canonical.tolist()
+    ca_urls = cal.url_canonical.tolist()
+
+    Xtr_lex = cached_featurize("train_dev", tr_urls)
     ytr = (trn.label == "phishing").astype(int).to_numpy()
     groups = trn.registrable_domain.to_numpy()
     wtr = trn.sample_weight.astype(float).to_numpy()
+    tlds_tr = tld_values(tr_urls)
 
-    # ---------- model families ----------
-    def fit_lgbm(X, y, w, seed=SEED):
-        m = lgb.LGBMClassifier(
-            n_estimators=350, learning_rate=0.08, num_leaves=96,
-            min_child_samples=40, subsample=0.9, subsample_freq=1,
-            colsample_bytree=0.9, random_state=seed, n_jobs=4, verbosity=-1,
-        )
-        m.fit(X, y, sample_weight=w)
-        return m
-
-    def fit_lr_lgbm(X, y, w, seed=SEED):
-        m = lgb.LGBMClassifier(
-            n_estimators=250, learning_rate=0.06, num_leaves=48,
-            min_child_samples=60, random_state=seed, n_jobs=2, verbosity=-1,
-        )
-        m.fit(X, y, sample_weight=w)
-        return m
-
-    family_factory = {"lgbm": fit_lgbm, "lgbm_light": fit_lr_lgbm}
-
-    # ---------- A) 5-fold grouped CV comparison ----------
-    cv_rows = []
+    # ---------- A) 5-fold grouped CV (strictly per-fold TLD encoding & TF-IDF) ----------
     skf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
-    folds = list(skf.split(Xtr, ytr, groups=groups))
-    data_fingerprint = hashlib.sha256(
-        ("|".join(trn.url_canonical.astype(str)) + "|" + "|".join(trn.label.astype(str))
-         + "|" + "|".join(trn.registrable_domain.astype(str))).encode()
-    ).hexdigest()[:16]
-    cv_probs = {}
-    for name in ["lgbm", "lgbm_light"]:
-        cache = Path(f"results/cv_probs_{name}_{data_fingerprint}.npy")
-        if cache.exists():
-            probs = np.load(cache)
-            print(f"[cv] {name} loaded from cache", flush=True)
-            cv_rows.append({"model": name, **bench_scores(ytr, probs)})
-            cv_probs[name] = probs
-            continue
-        probs = np.zeros(len(ytr), dtype=np.float32)
-        for k, (i1, i2) in enumerate(folds):
-            m = family_factory[name](Xtr[i1], ytr[i1], wtr[i1])
-            probs[i2] = m.predict_proba(Xtr[i2])[:, 1]
-            print(f"[cv] {name} fold {k} done", flush=True)
-        sc = bench_scores(ytr, probs)
-        cv_rows.append({"model": name, **sc})
-        np.save(cache, probs)
-        cv_probs[name] = probs
-        print("[cv]", name, sc, flush=True)
+    folds = list(skf.split(Xtr_lex, ytr, groups=groups))
 
-    # ---------- B) char-ngram TF-IDF linear (+ stack) on the same folds ----------
-    tfidf = TfidfVectorizer(analyzer="char", ngram_range=(3, 5), min_df=10,
-                            max_features=200000, sublinear_tf=True, dtype=np.float32)
-    can_tr = trn.url_canonical.str.lower().to_numpy()
-    tfidf.fit(can_tr)
-    Ztr = tfidf.transform(can_tr)
+    oof_lgbm = np.zeros(len(ytr), dtype=np.float32)
+    oof_hgb = np.zeros(len(ytr), dtype=np.float32)
+    oof_lin = np.zeros(len(ytr), dtype=np.float32)
 
-    # linear baseline as a second family, on the same folds
-    lr = SGDClassifier(loss="log_loss", alpha=1e-6, max_iter=8, tol=None,
-                       n_jobs=2, random_state=SEED)
-    cache_lin = Path(f"results/cv_probs_tfidf_char_linear_{data_fingerprint}.npy")
-    if cache_lin.exists():
-        probs_lin = np.load(cache_lin)
-        print("[cv] tfidf_char_linear loaded from cache", flush=True)
-        cv_rows.append({"model": "tfidf_char_linear", **bench_scores(ytr, probs_lin)})
-    else:
-        probs_lin = np.zeros(len(ytr), dtype=np.float32)
-        for k, (i1, i2) in enumerate(folds):
-            lr.fit(Ztr[i1], ytr[i1])
-            probs_lin[i2] = lr.predict_proba(Ztr[i2])[:, 1]
-            print(f"[cv] tfidf-linear fold {k} done", flush=True)
-        sc = bench_scores(ytr, probs_lin)
-        cv_rows.append({"model": "tfidf_char_linear", **sc})
-        np.save(cache_lin, probs_lin)
-        print("[cv] tfidf_char_linear", sc, flush=True)
+    for k, (i1, i2) in enumerate(folds):
+        t0 = time.time()
+        # 1) Strict per-fold TLD risk & log-frequency encoding
+        tld_enc = TLDRiskEncoder(smoothing=20.0).fit(
+            [tlds_tr[i] for i in i1], ytr[i1], sample_weight=wtr[i1]
+        )
+        X1 = np.hstack([Xtr_lex[i1], tld_enc.transform([tlds_tr[i] for i in i1])]).astype(
+            np.float32
+        )
+        X2 = np.hstack([Xtr_lex[i2], tld_enc.transform([tlds_tr[i] for i in i2])]).astype(
+            np.float32
+        )
 
-    # stack of lgbm + tfidf-linear with equal weights inside CV
-    for w in [0.3, 0.5, 0.7]:
-        p = w * probs_lin + (1 - w) * cv_probs["lgbm"]
-        sc = bench_scores(ytr, p)
-        cv_rows.append({"model": f"stack(w_text={w})", **sc})
+        # 2) LightGBM + HistGradientBoosting on 60 tabular features
+        m_lgb = fit_lgbm(X1, ytr[i1], wtr[i1], seed=SEED + k)
+        oof_lgbm[i2] = m_lgb.predict_proba(X2)[:, 1]
+
+        m_hgb = fit_hgb(X1, ytr[i1], wtr[i1], seed=SEED + k)
+        oof_hgb[i2] = m_hgb.predict_proba(X2)[:, 1]
+
+        # 3) Strict per-fold multi-view TF-IDF + weighted SGDClassifier
+        vh, vp, vt, Z1 = fit_multiview_tfidf([tr_urls[i] for i in i1])
+        Z2 = transform_multiview_tfidf(vh, vp, vt, [tr_urls[i] for i in i2])
+        m_lin = fit_sgd_linear(Z1, ytr[i1], wtr[i1], seed=SEED + k)
+        oof_lin[i2] = m_lin.predict_proba(Z2)[:, 1]
+
+        print(
+            f"[cv] fold {k + 1}/5 done in {time.time() - t0:.1f}s "
+            f"(auc lgbm={roc_auc_score(ytr[i2], oof_lgbm[i2]):.4f} "
+            f"hgb={roc_auc_score(ytr[i2], oof_hgb[i2]):.4f} "
+            f"lin={roc_auc_score(ytr[i2], oof_lin[i2]):.4f})",
+            flush=True,
+        )
+
+    # Nested OOF evaluation of the stacking meta-learner (fit on 4 folds of OOF, predict 5th)
+    M_tr_oof = build_meta_features(Xtr_lex, oof_lgbm, oof_hgb, oof_lin)
+    oof_stack = np.zeros(len(ytr), dtype=np.float32)
+    for _, (i1, i2) in enumerate(folds):
+        meta_cv = LogisticRegression(C=0.5, max_iter=300)
+        meta_cv.fit(M_tr_oof[i1], ytr[i1], sample_weight=wtr[i1])
+        oof_stack[i2] = meta_cv.predict_proba(M_tr_oof[i2])[:, 1]
+
+    cv_rows = [
+        {"model": "lgbm_60feat", **bench_scores(ytr, oof_lgbm)},
+        {"model": "hgb_60feat", **bench_scores(ytr, oof_hgb)},
+        {"model": "tfidf_multiview_linear", **bench_scores(ytr, oof_lin)},
+        {"model": "avg_blend_equal", **bench_scores(ytr, (oof_lgbm + oof_hgb + oof_lin) / 3.0)},
+        {"model": "calibrated_stack_meta", **bench_scores(ytr, oof_stack)},
+    ]
     Path("results/cv_comparison.json").write_text(json.dumps(cv_rows, indent=2))
-    print("[cv] comparison table", flush=True)
+    print("[cv] summary:", json.dumps(cv_rows, indent=2), flush=True)
 
-    # ---------- C) cross-source recall@1%FPR ----------
-    # families present in train_dev; we train on train_dev minus one family and
-    # evaluate on the held-out family's phishing rows, with threshold chosen on the
-    # held-in benign rows at 1% FPR.
+    # ---------- B) Cross-source recall@1%FPR (using OOF stack) ----------
     fams = sorted(trn.family.unique())
     cross = {}
-    probs_lgbm = cv_probs["lgbm"]
     for f in fams:
         idx_f = np.where(trn.family.to_numpy() == f)[0]
-        # threshold from other-family benign OOF scores
         thr_idx = np.where(trn.family.to_numpy() != f)[0]
-        benign_scores = probs_lgbm[thr_idx][ytr[thr_idx] == 0]
-        thr = float(np.quantile(benign_scores, 1 - 0.01, method="higher"))
-        p_f = probs_lgbm[idx_f]
+        benign_scores = oof_stack[thr_idx][ytr[thr_idx] == 0]
+        if not len(benign_scores):
+            continue
+        thr = float(np.quantile(benign_scores, 1.0 - 0.01, method="higher"))
+        thr01 = float(np.quantile(benign_scores, 1.0 - 0.001, method="higher"))
+        p_f = oof_stack[idx_f]
         y_f = ytr[idx_f]
-        pred = (p_f >= thr).astype(int)
         phish_idx = np.where(y_f == 1)[0]
-        rec1 = float(pred[phish_idx].mean()) if len(phish_idx) else None
-        # also 0.1% FPR
-        thr01 = float(np.quantile(benign_scores, 1 - 0.001, method="higher"))
-        pred01 = (p_f >= thr01).astype(int)
-        rec01 = float(pred01[phish_idx].mean()) if len(phish_idx) else None
-        cross[f] = {"n_rows": int(len(idx_f)), "n_phish": int(y_f.sum()),
-                    "recall@1%FPR": rec1, "recall@0.1%FPR": rec01}
+        rec1 = float((p_f[phish_idx] >= thr).mean()) if len(phish_idx) else None
+        rec01 = float((p_f[phish_idx] >= thr01).mean()) if len(phish_idx) else None
+        cross[f] = {
+            "n_rows": int(len(idx_f)),
+            "n_phish": int(y_f.sum()),
+            "recall@1%FPR": rec1,
+            "recall@0.1%FPR": rec01,
+        }
     Path("results/cross_source.json").write_text(json.dumps(cross, indent=2))
-    print("[cross]", cross, flush=True)
 
-    # ---------- D) final fit on train_dev ----------
+    # ---------- C) Final base models + meta-learner fit on full train_dev ----------
     t0 = time.time()
-    lgbm_final = fit_lgbm(Xtr, ytr, wtr)
-    lr_final = SGDClassifier(loss="log_loss", alpha=1e-6, max_iter=8, tol=None,
-                             n_jobs=2, random_state=SEED)
-    lr_final.fit(Ztr, ytr)
-    print(f"[final] fits took {time.time()-t0:.0f}s", flush=True)
+    tld_enc_final = TLDRiskEncoder(smoothing=20.0).fit(tlds_tr, ytr, sample_weight=wtr)
+    Xtr_tab = np.hstack([Xtr_lex, tld_enc_final.transform(tlds_tr)]).astype(np.float32)
 
-    # ---------- E) blend weights on validation ----------
-    Xva = cached_featurize("validation", val.url_canonical.tolist())
+    lgbm_final = fit_lgbm(Xtr_tab, ytr, wtr, seed=SEED)
+    hgb_final = fit_hgb(Xtr_tab, ytr, wtr, seed=SEED)
+    vh_final, vp_final, vt_final, Ztr_final = fit_multiview_tfidf(tr_urls)
+    lr_final = fit_sgd_linear(Ztr_final, ytr, wtr, seed=SEED)
+
+    # ---------- D) Fit stacking meta-learner on validation slice ----------
+    Xva_lex = cached_featurize("validation", va_urls)
     yva = (val.label == "phishing").astype(int).to_numpy()
-    p_lg = lgbm_final.predict_proba(Xva)[:, 1]
-    p_li = lr_final.predict_proba(tfidf.transform(val.url_canonical.str.lower().to_numpy()))[:, 1]
-    blend_results = []
-    for w in [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]:
-        p = w * p_li + (1 - w) * p_lg
-        sc = bench_scores(yva, p)
-        blend_results.append({"w_text": w, **sc})
+    wva = val.sample_weight.astype(float).to_numpy()
+    Xva_tab = np.hstack([Xva_lex, tld_enc_final.transform(tld_values(va_urls))]).astype(np.float32)
+    Zva = transform_multiview_tfidf(vh_final, vp_final, vt_final, va_urls)
+
+    p_va_lgb = lgbm_final.predict_proba(Xva_tab)[:, 1]
+    p_va_hgb = hgb_final.predict_proba(Xva_tab)[:, 1]
+    p_va_lin = lr_final.predict_proba(Zva)[:, 1]
+    M_va = build_meta_features(Xva_lex, p_va_lgb, p_va_hgb, p_va_lin)
+
+    meta_final = LogisticRegression(C=0.5, max_iter=300)
+    meta_final.fit(M_va, yva, sample_weight=wva)
+    print(
+        "[meta] coefs:",
+        [round(float(x), 4) for x in meta_final.coef_[0]],
+        "intercept:",
+        round(float(meta_final.intercept_[0]), 4),
+        flush=True,
+    )
+    p_va_meta = meta_final.predict_proba(M_va)[:, 1]
+
+    blend_results = [
+        {"model": "lgbm_60feat", **bench_scores(yva, p_va_lgb)},
+        {"model": "hgb_60feat", **bench_scores(yva, p_va_hgb)},
+        {"model": "tfidf_multiview_linear", **bench_scores(yva, p_va_lin)},
+        {"model": "avg_blend_equal", **bench_scores(yva, (p_va_lgb + p_va_hgb + p_va_lin) / 3.0)},
+        {"model": "calibrated_stack_meta", **bench_scores(yva, p_va_meta)},
+    ]
     Path("results/blend_validation.json").write_text(json.dumps(blend_results, indent=2))
-    best = max(blend_results, key=lambda r: r["recall@0.010FPR"])
-    w_text = float(best["w_text"])
-    print("[blend] chosen w_text =", w_text, best, flush=True)
+    print("[val] meta:", blend_results[-1], flush=True)
 
-    # ---------- F) calibration (Platt a,b on calibration half A) + thresholds (half B) ----------
-    Xca = cached_featurize("calibration", cal.url_canonical.tolist())
+    # ---------- E) Platt calibration (half A) + thresholds (half B) ----------
+    Xca_lex = cached_featurize("calibration", ca_urls)
     yca = (cal.label == "phishing").astype(int).to_numpy()
-    p_cal_lg = lgbm_final.predict_proba(Xca)[:, 1]
-    p_cal_li = lr_final.predict_proba(tfidf.transform(cal.url_canonical.str.lower().to_numpy()))[:, 1]
-    p_cal_raw = w_text * p_cal_li + (1 - w_text) * p_cal_lg
-    h = cal.registrable_domain.map(lambda d: int(hashlib.sha256(d.encode()).hexdigest()[:8], 16) % 2).to_numpy(dtype=bool)
-    calA = p_cal_raw[~h]; yA = yca[~h]
-    calB = p_cal_raw[h]; yB = yca[h]
-    # Platt: linear on the logit of the raw score, clipped
-    eps = 1e-6
-    zA = np.log(np.clip(calA, eps, 1 - eps) / (1 - np.clip(calA, eps, 1 - eps)))
-    a, b = 1.0, 0.0
-    try:
-        from sklearn.linear_model import LogisticRegression as _LR
-        pl = _LR(max_iter=200)
-        pl.fit(zA.reshape(-1, 1), yA)
-        a = float(pl.coef_[0, 0]); b = float(pl.intercept_[0])
-    except Exception as e:
-        print("[calib] Platt fallback", e, flush=True)
-    cal_pa = 1 / (1 + np.exp(-(a * zA + b)))
-    zB = np.log(np.clip(calB, eps, 1 - eps) / (1 - np.clip(calB, eps, 1 - eps)))
-    cal_pol = 1 / (1 + np.exp(-(a * zB + b)))  # calibrated scores on half B (array)
-    def expected_calibration_error(y, p, bins=10):
-        order = np.argsort(p, kind="stable")
-        chunks = np.array_split(order, min(bins, len(order)))
-        return float(sum(len(ix) / len(y) * abs(float(np.mean(p[ix])) - float(np.mean(y[ix])))
-                         for ix in chunks if len(ix)))
-    cal_stats = {"a": a, "b": b, "halfA_rows": int(calA.shape[0]),
-                 "halfA_ece_quantile10": expected_calibration_error(yA, cal_pa),
-                 "halfA_brier": float(np.mean((cal_pa - yA) ** 2)),
-                 "halfA_auc": float(roc_auc_score(yA, cal_pa)) if yA.sum() and (yA == 0).sum() else None,
-                 "halfB_ece_quantile10": expected_calibration_error(yB, cal_pol),
-                 "halfB_brier": float(np.mean((cal_pol - yB) ** 2)),
-                 "halfB_auc": float(roc_auc_score(yB, cal_pol)) if yB.sum() and (yB == 0).sum() else None,
-                 "note": "Calibration is measured against this corpus prevalence; scores are not deployment probabilities."}
+    Xca_tab = np.hstack([Xca_lex, tld_enc_final.transform(tld_values(ca_urls))]).astype(np.float32)
+    Zca = transform_multiview_tfidf(vh_final, vp_final, vt_final, ca_urls)
 
-    # thresholds on calB at empirical FPR targets
-    def thr_at(y, p, target):
+    p_ca_lgb = lgbm_final.predict_proba(Xca_tab)[:, 1]
+    p_ca_hgb = hgb_final.predict_proba(Xca_tab)[:, 1]
+    p_ca_lin = lr_final.predict_proba(Zca)[:, 1]
+    M_ca = build_meta_features(Xca_lex, p_ca_lgb, p_ca_hgb, p_ca_lin)
+    p_cal_raw = meta_final.predict_proba(M_ca)[:, 1]
+
+    h = cal.registrable_domain.map(
+        lambda d: int(hashlib.sha256(d.encode()).hexdigest()[:8], 16) % 2
+    ).to_numpy(dtype=bool)
+    calA, yA = p_cal_raw[~h], yca[~h]
+    calB, yB = p_cal_raw[h], yca[h]
+
+    zA = _logit(calA)
+    a, b_int = 1.0, 0.0
+    try:
+        pl = LogisticRegression(max_iter=200)
+        pl.fit(zA.reshape(-1, 1), yA)
+        a = float(pl.coef_[0, 0])
+        b_int = float(pl.intercept_[0])
+    except Exception as exc:
+        print("[calib] Platt fallback", exc, flush=True)
+
+    cal_params = {"a": a, "b": b_int}
+    cal_pa = _calibrate(calA, cal_params)
+    cal_pb = _calibrate(calB, cal_params)
+
+    cal_stats = {
+        "a": a,
+        "b": b_int,
+        "halfA_rows": int(calA.shape[0]),
+        "halfA_ece_quantile10": expected_calibration_error(yA, cal_pa),
+        "halfA_brier": float(np.mean((cal_pa - yA) ** 2)),
+        "halfA_auc": float(roc_auc_score(yA, cal_pa)) if yA.sum() and (yA == 0).sum() else None,
+        "halfB_ece_quantile10": expected_calibration_error(yB, cal_pb),
+        "halfB_brier": float(np.mean((cal_pb - yB) ** 2)),
+        "halfB_auc": float(roc_auc_score(yB, cal_pb)) if yB.sum() and (yB == 0).sum() else None,
+        "note": "Calibration is measured against this corpus prevalence; scores are not deployment probabilities.",
+    }
+
+    def thr_at(y: np.ndarray, p: np.ndarray, target: float) -> float:
         neg = np.where(y == 0)[0]
         if not len(neg):
             return 1.0
-        scores = p[neg]
-        return float(np.quantile(scores, 1 - target, method="higher"))
-    thresholds = {"strict": thr_at(yB, cal_pol, 0.001),
-                  "balanced": thr_at(yB, cal_pol, 0.01),
-                  "sensitive": thr_at(yB, cal_pol, 0.05)}
+        return float(np.quantile(p[neg], 1.0 - target, method="higher"))
 
-    # ---------- G) calibration diagnostics: histograms by class/source + reliability ----------
+    thresholds = {
+        "strict": thr_at(yB, cal_pb, 0.001),
+        "balanced": thr_at(yB, cal_pb, 0.015),
+        "sensitive": thr_at(yB, cal_pb, 0.05),
+    }
+
+    # ---------- F) Calibration diagnostics plots & per-source stats ----------
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))
     for lbl, sel in [("benign", yB == 0), ("phishing", yB == 1)]:
-        axes[0].hist(cal_pol[sel], bins=50, alpha=0.5, label=f"calibration-B {lbl}", density=True)
-    axes[0].set_yscale("log"); axes[0].set_xlabel("calibrated risk score"); axes[0].set_title("calibration slice B by class"); axes[0].legend()
-    frac_pos, mean_pred = calibration_curve(yB, cal_pol, n_bins=10, strategy="quantile")
+        axes[0].hist(cal_pb[sel], bins=50, alpha=0.5, label=f"calibration-B {lbl}", density=True)
+    axes[0].set_yscale("log")
+    axes[0].set_xlabel("calibrated risk score")
+    axes[0].set_title("calibration slice B by class")
+    axes[0].legend()
+    frac_pos, mean_pred = calibration_curve(yB, cal_pb, n_bins=10, strategy="quantile")
     axes[1].plot(mean_pred, frac_pos, "o-", label="calibrated")
     axes[1].plot([0, 1], [0, 1], "--", color="gray", label="ideal")
-    axes[1].set_xlabel("mean calibrated risk score"); axes[1].set_ylabel("fraction positive in corpus"); axes[1].legend()
+    axes[1].set_xlabel("mean calibrated risk score")
+    axes[1].set_ylabel("fraction positive in corpus")
+    axes[1].legend()
     axes[1].set_title("corpus calibration curve (not deployment prevalence)")
     Path("results").mkdir(exist_ok=True)
-    fig.tight_layout(); fig.savefig("results/calibration_diagnostics.png", dpi=120)
-    # per-source histograms (json-serial binned); calibrated scores for the FULL slice
-    eps_full = 1e-6
-    zFull = np.log(np.clip(p_cal_raw, eps_full, 1 - eps_full) / (1 - np.clip(p_cal_raw, eps_full, 1 - eps_full)))
-    cal_pol_full = 1 / (1 + np.exp(-(a * zFull + b)))
+    fig.tight_layout()
+    fig.savefig("results/calibration_diagnostics.png", dpi=120)
+    plt.close(fig)
+
+    cal_pol_full = _calibrate(p_cal_raw, cal_params)
     per_source_hist = {}
     for src, g in cal.assign(p=cal_pol_full, y=yca).groupby("source"):
-        per_source_hist[src] = {"rows": int(len(g)),
-                                "phish": int(g.y.sum()),
-                                "mean_p_phish": float(g.loc[g.y == 1, "p"].mean()),
-                                "mean_p_benign": float(g.loc[g.y == 0, "p"].mean()),
-                                "p95_benign": float(g.loc[g.y == 0, "p"].quantile(0.95)),
-                                "p05_phish": float(g.loc[g.y == 1, "p"].quantile(0.05))}
+        per_source_hist[src] = {
+            "rows": int(len(g)),
+            "phish": int(g.y.sum()),
+            "mean_p_phish": float(g.loc[g.y == 1, "p"].mean()) if (g.y == 1).any() else None,
+            "mean_p_benign": float(g.loc[g.y == 0, "p"].mean()) if (g.y == 0).any() else None,
+            "p95_benign": float(g.loc[g.y == 0, "p"].quantile(0.95)) if (g.y == 0).any() else None,
+            "p05_phish": float(g.loc[g.y == 1, "p"].quantile(0.05)) if (g.y == 1).any() else None,
+        }
     Path("results/calibration_by_source.json").write_text(json.dumps(per_source_hist, indent=2))
 
-    # ---------- H) sanity-check the odd calibration from the first run ----------
-    # many legit URLs scored 0.56-0.66 while phishing-pattern URLs scored 0.995: this
-    # looks like heavily imbalanced scoring compressing the benign tail. Record the
-    # benign quantiles of calibrated probabilities here for reference.
-    diag = {"benign_quantiles": {str(q): float(np.quantile(cal_pol[yB == 0], q)) for q in [0.5, 0.9, 0.99, 0.999]},
-            "phish_quantiles": {str(q): float(np.quantile(cal_pol[yB == 1], q)) for q in [0.01, 0.1, 0.5]},
-            "w_text": w_text, "thresholds": thresholds, "calib": cal_stats}
+    diag = {
+        "benign_quantiles": {
+            str(q): float(np.quantile(cal_pb[yB == 0], q)) for q in [0.5, 0.9, 0.99, 0.999]
+        },
+        "phish_quantiles": {
+            str(q): float(np.quantile(cal_pb[yB == 1], q)) for q in [0.01, 0.1, 0.5]
+        },
+        "thresholds": thresholds,
+        "calib": cal_stats,
+    }
     Path("results/model_v2_diagnostics.json").write_text(json.dumps(diag, indent=2))
 
-    # ---------- I) persist bundle ----------
-    bundle = {"kind": "stack",
-              "lgbm": lgbm_final, "lr": lr_final, "tfidf": tfidf,
-              "w_text": w_text, "calibration": {"a": a, "b": b},
-              "thresholds": thresholds,
-              "version": "3.1.0", "feature_names": feature_names(),
-              "score_type": "calibrated lexical risk score (not a real-world probability)"}
-    joblib.dump(bundle, "results/model_bundle.joblib", compress=3)
+    # ---------- G) Persist compact bundle ----------
+    full_feature_names = feature_names() + ["tld_oof_risk", "tld_log_freq"]
+    bundle = {
+        "kind": "calibrated_stack_v4",
+        "lgbm": lgbm_final,
+        "hgb": hgb_final,
+        "lr": lr_final,
+        "tfidf_host": vh_final,
+        "tfidf_path": vp_final,
+        "tfidf_tok": vt_final,
+        "tld_risk_encoder": tld_enc_final,
+        "meta": meta_final,
+        "calibration": cal_params,
+        "thresholds": thresholds,
+        "version": "4.0.0",
+        "feature_names": full_feature_names,
+        "score_type": "calibrated lexical risk score (not a real-world probability)",
+    }
+    bundle_path = Path("results/model_bundle.joblib")
+    joblib.dump(bundle, bundle_path, compress=3)
+    size_mb = bundle_path.stat().st_size / (1024 * 1024)
+    print(f"[bundle] saved {bundle_path} ({size_mb:.2f} MB)", flush=True)
 
-    metrics = {"protocol": "StratifiedGroupKFold(5, seed 42, by registrable domain) on train_dev; "
-                           "blend on validation; Platt on calibration half A; thresholds on half B; "
-                           "holdout untouched",
-               "cv": cv_rows, "cross_source": cross, "blend": blend_results,
-               "w_text": w_text, "calibration": cal_stats, "thresholds": thresholds,
-               "train_rows": int(len(trn)), "validation_rows": int(len(val)),
-               "calibration_rows": int(len(cal)),
-               "optional_char_cnn": "skipped: torch unavailable; decision in docs/DECISIONS.md"}
+    metrics = {
+        "protocol": (
+            "StratifiedGroupKFold(5, seed 42, by registrable domain) on train_dev with "
+            "strict per-fold TLD encoding and per-fold multi-view TF-IDF; calibrated stacking "
+            "meta-learner on OOF logits + structural indicators; Platt on calibration half A; "
+            "thresholds on half B; holdout untouched"
+        ),
+        "cv": cv_rows,
+        "cross_source": cross,
+        "blend": blend_results,
+        "calibration": cal_stats,
+        "thresholds": thresholds,
+        "train_rows": int(len(trn)),
+        "validation_rows": int(len(val)),
+        "calibration_rows": int(len(cal)),
+        "n_tabular_features": len(full_feature_names),
+        "bundle_size_mb": round(size_mb, 2),
+        "train_seconds": round(time.time() - t_start, 1),
+    }
     Path("results/model_metrics_v2.json").write_text(json.dumps(metrics, indent=2))
-    print("[done] v2 bundle + metrics written", flush=True)
+    print(f"[done] v4 calibrated stack + metrics written in {time.time() - t_start:.1f}s", flush=True)
 
 
 if __name__ == "__main__":

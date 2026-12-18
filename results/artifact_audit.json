@@ -1,27 +1,22 @@
 {
-  "pooled_auc_before": 0.7909718086521043,
-  "pooled_auc_after": 0.27893187490485677,
+  "pooled_auc_before": 0.653932703705964,
+  "pooled_auc_after": 0.5044136629908167,
   "per_source_auc": {
-    "Common Crawl CDX": null,
     "MURL": {
-      "before": 0.675546544763073,
-      "after": 0.39349928933913875
+      "before": 0.6495112786627297,
+      "after": 0.5005431227987587
     },
     "PhishBD_2026": {
-      "before": 0.6214987006123706,
-      "after": 0.5966565796366139
+      "before": 0.6214855089457615,
+      "after": 0.5257157678038566
     },
     "PhreshPhish train": {
-      "before": 0.9050782462211471,
-      "after": 0.3103993709930216
+      "before": 0.9045974061229142,
+      "after": 0.5494253149074542
     },
-    "Tranco JZPGY top10k": null,
-    "malicious_phish.csv": {
-      "before": 0.9160834348709029,
-      "after": 0.12539240812173824
-    }
+    "Tranco JZPGY top10k": null
   },
-  "common_strata": 206,
-  "weight_min": 0.0,
-  "weight_max": 1066.6241455078125
+  "common_strata": 100,
+  "weight_min": 0.05054639279842377,
+  "weight_max": 10.134103775024414
 }

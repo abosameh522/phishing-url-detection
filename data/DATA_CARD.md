@@ -1,24 +1,22 @@
 # Data Card — `data/processed/urls_unified.parquet`
 
-**Generated:** from `data/processed/manifest.json` (created_at 2026-11-05T16:34:43.510783+00:00) by
+**Generated:** from `data/processed/manifest.json` (created_at 2026-12-18T23:04:30.731032+00:00) by
 `scripts/render_data_docs.py`. No count on this page is hand-typed.
 
-- Total rows: **2,044,164** (656,858 benign / 1,387,306 phishing)
-- Registrable domains: **918,238**
-- Conflicting-label URLs removed: **5,461**
-- Training rows removed to keep evaluation domains out of the train pool: **566,102**
+- Total rows: **1,609,978** (405,159 benign / 1,204,819 phishing)
+- Registrable domains: **732,188**
+- Conflicting-label URLs removed: **696**
+- Training rows removed to keep evaluation domains out of the train pool: **209,863**
 
 ## Per-source, per-class counts (rows kept)
 
 ```text
 label              benign  phishing
 family                             
-commoncrawl           174         0
-fresh_phishing          0    766316
-kaggle_like        270416     62413
-mendeley_academic  189589    369537
-phreshphish        193000    189040
-tranco               3679         0
+fresh_phishing          0    766347
+mendeley_academic  375984    417038
+phreshphish         25389     21434
+tranco               3786         0
 ```
 
 ## Split roles (by registrable domain; zero train/eval overlap asserted)
@@ -26,13 +24,13 @@ tranco               3679         0
 ```text
 label        benign  phishing   total
 split_role                           
-calibration   58542     58837  117379
-eval_fresh        0    766316  766316
-eval_sealed  128469    134752  263221
-eval_tranco    2766         0    2766
-holdout       83267     71696  154963
-train_dev    310739    293632  604371
-validation    73075     62073  135148
+calibration   39320     44534   83854
+eval_fresh        0    766347  766347
+eval_sealed   47431     69533  116964
+eval_tranco    2791         0    2791
+holdout       54984     54561  109545
+train_dev    211415    222048  433463
+validation    49218     47796   97014
 ```
 
 ## Label normalization
@@ -81,33 +79,7 @@ resolved or opened; all data are strings.** PhreshPhish `html` column: never loa
 Hash lists are SHA-256 of the raw URL string; matched to local test rows (string-only; never queried online).
 
 ```text
-{
-  "benchmark-005": {
-    "hashes": 26370,
-    "matched_to_test_urls": 25918,
-    "base_rate_label": "005"
-  },
-  "benchmark-010": {
-    "hashes": 26640,
-    "matched_to_test_urls": 26187,
-    "base_rate_label": "010"
-  },
-  "benchmark-050": {
-    "hashes": 26727,
-    "matched_to_test_urls": 26274,
-    "base_rate_label": "050"
-  },
-  "benchmark-100": {
-    "hashes": 26419,
-    "matched_to_test_urls": 25967,
-    "base_rate_label": "100"
-  },
-  "benchmark-500": {
-    "hashes": 23755,
-    "matched_to_test_urls": 23358,
-    "base_rate_label": "500"
-  }
-}
+{}
 ```
 
 - Tranco list id: **JZPGY** (created 2026-11-04)

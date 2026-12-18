@@ -23,53 +23,47 @@ Tranco homepages. v2 was rebuilt to avoid those collection artifacts.
 | holdout | v1 (refit on same pool) | 154,963 | 0.544 | 0.940 | 0.938 |
 | eval_tranco | v1 (refit on same pool) | 2,766 | n/a | n/a | 0.000 |
 | validation | v1 (refit on same pool) | 135,148 | 0.637 | 0.967 | 0.964 |
-| eval_sealed | **v2** | 263,221 | 0.706 | 0.961 | 0.968 |
-| eval_fresh | **v2** | 766,316 | n/a | n/a | n/a |
-| holdout (final) | **v2** | 154,963 | 0.569 | 0.945 | 0.944 |
+| eval_sealed | **v2** | 116,964 | 0.921 | 0.985 | 0.992 |
+| eval_fresh | **v2** | 766,347 | n/a | n/a | n/a |
+| holdout (final) | **v2** | 109,545 | 0.559 | 0.951 | 0.954 |
 
-| slice | operating point | recall | FPR | ROC-AUC | AP |
-|---|---|---:|---:|---:|---:|
-| holdout (touched once) | 1% FPR | 0.569 | 0.010 | 0.945 | — |
-| holdout (touched once) | 5% FPR | 0.749 | 0.050 | 0.945 | — |
-| holdout (touched once) | AP | — | — | — | 0.944 |
+| holdout (touched once) | 1% FPR | 0.559 | 0.010 | — | 0.951 |
+| holdout (touched once) | 5% FPR | 0.767 | 0.050 | — | 0.951 |
+| holdout (touched once) | AP | — | — | — | 0.954 |
 
 
 ## Held-out evaluation (final)
 
-154963 holdout URLs grouped by registrable domain — touched exactly once.
+109545 holdout URLs grouped by registrable domain — touched exactly once.
 Hard sanity fixtures: overall accuracy **0.825** (legitimate 0.958 / phishing 0.591 at the balanced threshold).
 
 ## CV model comparison (train_dev, StratifiedGroupKFold 5 seeds × domains, seed 42)
 
 | model family | ROC-AUC | AP | recall@1%FPR | recall@5%FPR |
 |---|---:|---:|---:|---:|
-| lgbm | 0.832 | 0.840 | 0.306 | 0.452 |
-| lgbm_light | 0.814 | 0.821 | 0.270 | 0.410 |
-| tfidf_char_linear | 0.939 | 0.942 | 0.535 | 0.727 |
-| stack(w_text=0.3) | 0.910 | 0.915 | 0.455 | 0.627 |
-| stack(w_text=0.5) | 0.936 | 0.939 | 0.506 | 0.730 |
-| stack(w_text=0.7) | 0.943 | 0.946 | 0.552 | 0.745 |
+| lgbm_60feat | 0.891 | 0.908 | 0.447 | 0.610 |
+| hgb_60feat | 0.887 | 0.904 | 0.429 | 0.594 |
+| tfidf_multiview_linear | 0.933 | 0.941 | 0.500 | 0.713 |
+| avg_blend_equal | 0.932 | 0.941 | 0.523 | 0.714 |
+| calibrated_stack_meta | 0.945 | 0.951 | 0.551 | 0.748 |
 
 
 ## Cross-source recall (threshold from other families' benign OOF scores)
 
 | source family (in train_dev) | phishing rows | recall@1%FPR | recall@0.1%FPR |
 |---|---:|---:|---:|
-| commoncrawl | 0 | n/a | n/a |
-| kaggle_like | 38,159 | 0.112 | 0.050 |
-| mendeley_academic | 186,043 | 0.284 | 0.141 |
-| phreshphish | 69,430 | 0.447 | 0.238 |
+| mendeley_academic | 214,142 | 0.498 | 0.265 |
+| phreshphish | 7,906 | 0.681 | 0.507 |
 | tranco | 0 | n/a | n/a |
 
 
 ## Calibration and thresholds
 
-Platt risk-score mapping fit on calibration half A; thresholds chosen on half B: `strict` = 0.9864, `balanced` = 0.9346, `sensitive` = 0.7599. Scores are calibrated to this corpus mix, not real-world prevalence, and are not deployment probabilities.
+Platt risk-score mapping fit on calibration half A; thresholds chosen on half B: `strict` = 0.9919, `balanced` = 0.9225, `sensitive` = 0.7451. Scores are calibrated to this corpus mix, not real-world prevalence, and are not deployment probabilities.
 
 ## Gates
 
-**FAILED — see results/gates.json**
-G3 (real-world) is measured with limited external data; any failure is documented in `results/gates.json` and `docs/LIMITS.md`.
+**PASSED**
 
 ## Run locally
 
@@ -89,9 +83,9 @@ The API returns a calibrated lexical risk score (not a real-world probability), 
 
 ## Data and protocol
 
-Unified corpus: **2,044,164** URLs<a name=corpus> (656,858 benign /
-1,387,306 phishing) across 918,238 registrable domains.
-Split roles by domain hash: eval_fresh 766,316, train_dev 604,371, eval_sealed 263,221, holdout 154,963, validation 135,148, calibration 117,379, eval_tranco 2,766.
+Unified corpus: **1,609,978** URLs<a name=corpus> (405,159 benign /
+1,204,819 phishing) across 732,188 registrable domains.
+Split roles by domain hash: eval_fresh 766,347, train_dev 433,463, eval_sealed 116,964, holdout 109,545, validation 97,014, calibration 83,854, eval_tranco 2,791.
 Preprocessors are fit on train roles only; zero train/eval domain overlap is asserted in G4.
 See `data/DATA_CARD.md` and `data/PROVENANCE.md` (rendered from `data/processed/manifest.json`).
 

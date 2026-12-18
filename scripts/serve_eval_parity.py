@@ -6,26 +6,13 @@ import pandas as pd
 import joblib
 
 sys.path.insert(0, "src")
-from phishing_url_detection.features import featurize
 from phishing_url_detection.canonical import canonicalize
-from phishing_url_detection.model import load
-
-
-def calib(raw, a, b):
-    raw = np.clip(np.asarray(raw, dtype=float), 1e-6, 1 - 1e-6)
-    z = np.log(raw / (1 - raw))
-    return 1 / (1 + np.exp(-(a * z + b)))
+from phishing_url_detection.model import load, score_bundle_batch
 
 
 def eval_score_batch(b, urls):
     """Return the calibrated lexical risk score used by the API."""
-    urls = [canonicalize(u) for u in urls]
-    X = featurize(urls)
-    p_lgbm = b["lgbm"].predict_proba(X)[:, 1]
-    p_lin = b["lr"].predict_proba(b["tfidf"].transform([u.lower() for u in urls]))[:, 1]
-    w = float(b.get("w_text", 0.5))
-    raw = w * p_lin + (1 - w) * p_lgbm
-    return calib(raw, float(b['calibration']['a']), float(b['calibration']['b']))
+    return score_bundle_batch(b, list(urls), already_canonical=False)
 
 
 def main():

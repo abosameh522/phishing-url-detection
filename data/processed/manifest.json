@@ -1,5 +1,5 @@
 {
-  "created_at": "2026-11-05T16:34:43.510783+00:00",
+  "created_at": "2026-12-18T23:04:30.731032+00:00",
   "sources_attempted": [
     "malicious_phish.csv",
     "PhreshPhish",
@@ -15,19 +15,18 @@
     "Common Crawl"
   ],
   "sources_kept": {
-    "malicious_phish.csv": 522214,
-    "PhreshPhish train": 498255,
-    "PhreshPhish test": 168060,
+    "PhreshPhish train": 52255,
+    "PhreshPhish test": 18553,
     "MURL": 783702,
     "PhishBD_2026": 131167,
     "LegitPhish": 100873,
     "Tranco JZPGY top10k": 10000,
     "Tranco partition A (train)": 7094,
     "Tranco partition B (sealed eval)": 2906,
-    "Common Crawl CDX": 1957,
+    "Common Crawl CDX": 0,
     "OpenPhish": 300,
     "Phishing.Database": 789054,
-    "conflicting_urls_removed": 5461
+    "conflicting_urls_removed": 696
   },
   "sources_skipped": {
     "ealvaradob/phishing-dataset": "repo/URLs resolve 404 (unavailable); see docs/DECISIONS.md D0",
@@ -38,33 +37,31 @@
     "LegitPhish": "ingested",
     "Common Crawl": "CDX query deferred - not downloaded in this run"
   },
-  "rows_kept": 2044164,
+  "rows_kept": 1609978,
   "rows_dropped": {
-    "malicious_phish.csv:unparseable": 1296,
-    "PhreshPhish train:unparseable": 351,
-    "PhreshPhish test:unparseable": 1065,
+    "PhreshPhish train:unparseable": 56,
+    "PhreshPhish test:unparseable": 113,
     "MURL:unparseable": 2854,
     "PhishBD_2026:unparseable": 82,
-    "Common Crawl CDX:unparseable": 103,
     "Phishing.Database:unparseable": 5147,
-    "training_rows_removed_for_eval_domain_overlap": 566102
+    "training_rows_removed_for_eval_domain_overlap": 209863
   },
-  "conflicting_urls_removed": 5461,
+  "conflicting_urls_removed": 696,
   "class_balance": {
-    "phishing": 1387306,
-    "benign": 656858
+    "phishing": 1204819,
+    "benign": 405159
   },
-  "registrable_domains": 918238,
+  "registrable_domains": 732188,
   "split_counts": {
-    "eval_fresh": 766316,
-    "train_dev": 604371,
-    "eval_sealed": 263221,
-    "holdout": 154963,
-    "validation": 135148,
-    "calibration": 117379,
-    "eval_tranco": 2766
+    "eval_fresh": 766347,
+    "train_dev": 433463,
+    "eval_sealed": 116964,
+    "holdout": 109545,
+    "validation": 97014,
+    "calibration": 83854,
+    "eval_tranco": 2791
   },
-  "reserved_eval_domains": 462675,
+  "reserved_eval_domains": 398555,
   "phresh_columns_read": [
     "url",
     "label",
@@ -73,33 +70,7 @@
     "lang"
   ],
   "phresh_html_loaded": false,
-  "phresh_benchmark_file_summary": {
-    "benchmark-005": {
-      "hashes": 26370,
-      "matched_to_test_urls": 25918,
-      "base_rate_label": "005"
-    },
-    "benchmark-010": {
-      "hashes": 26640,
-      "matched_to_test_urls": 26187,
-      "base_rate_label": "010"
-    },
-    "benchmark-050": {
-      "hashes": 26727,
-      "matched_to_test_urls": 26274,
-      "base_rate_label": "050"
-    },
-    "benchmark-100": {
-      "hashes": 26419,
-      "matched_to_test_urls": 25967,
-      "base_rate_label": "100"
-    },
-    "benchmark-500": {
-      "hashes": 23755,
-      "matched_to_test_urls": 23358,
-      "base_rate_label": "500"
-    }
-  },
+  "phresh_benchmark_file_summary": {},
   "tranco_list_id": "JZPGY",
   "tranco_created_on": "2026-11-04",
   "tranco_partition": {

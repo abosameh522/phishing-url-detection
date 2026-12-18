@@ -19,8 +19,8 @@ import pandas as pd
 import joblib
 
 sys.path.insert(0, "src")
-from phishing_url_detection.features import featurize
 from phishing_url_detection.canonical import canonicalize
+from phishing_url_detection.model import score_bundle_batch
 from sklearn.metrics import roc_auc_score, average_precision_score, roc_curve
 
 SEED = 42
@@ -32,23 +32,15 @@ def load_bundle():
     return joblib.load("results/model_bundle.joblib")
 
 
-def score_batch(b, urls):
-    """Calibrated probabilities — the SAME functional form the API predictor uses
-    (canonical -> featurize -> blend -> Platt). v2.0 evaluation applied bundle thresholds
-    to raw blend scores, which is a different operating point (results/serve_eval_parity.json
-    proves the skew: same URL, API phishing vs eval legitimate)."""
-    # Match the serving path exactly: canonicalization precedes both feature paths.
-    urls = [canonicalize(u) for u in urls]
-    X = featurize(urls)
-    p_lgbm = b["lgbm"].predict_proba(X)[:, 1]
-    p_lin = b["lr"].predict_proba(b["tfidf"].transform([u.lower() for u in urls]))[:, 1]
-    w = float(b.get("w_text", 0.5))
-    raw = w * p_lin + (1 - w) * p_lgbm
-    cal = b.get("calibration") or {"a": 1.0, "b": 0.0}
-    a = float(cal.get("a", 1.0)); bb = float(cal.get("b", 0.0))
-    raw = np.clip(raw, 1e-6, 1 - 1e-6)
-    z = np.log(raw / (1 - raw))
-    return 1 / (1 + np.exp(-(a * z + bb)))
+def score_batch(b, urls, chunk_size=50_000):
+    """Calibrated probabilities — the SAME functional form the API predictor uses."""
+    urls_list = list(urls)
+    if len(urls_list) <= chunk_size:
+        return score_bundle_batch(b, urls_list, already_canonical=False)
+    parts = []
+    for i in range(0, len(urls_list), chunk_size):
+        parts.append(score_bundle_batch(b, urls_list[i : i + chunk_size], already_canonical=False))
+    return np.concatenate(parts)
 
 
 def recall_at_fpr(y, p, target):

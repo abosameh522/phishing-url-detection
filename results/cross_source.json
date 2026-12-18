@@ -1,30 +1,18 @@
 {
-  "commoncrawl": {
-    "n_rows": 59,
-    "n_phish": 0,
-    "recall@1%FPR": null,
-    "recall@0.1%FPR": null
-  },
-  "kaggle_like": {
-    "n_rows": 198325,
-    "n_phish": 38159,
-    "recall@1%FPR": 0.11239812364055662,
-    "recall@0.1%FPR": 0.049844073482009484
-  },
   "mendeley_academic": {
-    "n_rows": 274878,
-    "n_phish": 186043,
-    "recall@1%FPR": 0.2843159914643389,
-    "recall@0.1%FPR": 0.14113403890498433
+    "n_rows": 415733,
+    "n_phish": 214142,
+    "recall@1%FPR": 0.49840292889764737,
+    "recall@0.1%FPR": 0.2650624352065452
   },
   "phreshphish": {
-    "n_rows": 130583,
-    "n_phish": 69430,
-    "recall@1%FPR": 0.44662249747947574,
-    "recall@0.1%FPR": 0.23776465504825003
+    "n_rows": 17152,
+    "n_phish": 7906,
+    "recall@1%FPR": 0.6811282570199848,
+    "recall@0.1%FPR": 0.5065772830761447
   },
   "tranco": {
-    "n_rows": 526,
+    "n_rows": 578,
     "n_phish": 0,
     "recall@1%FPR": null,
     "recall@0.1%FPR": null
