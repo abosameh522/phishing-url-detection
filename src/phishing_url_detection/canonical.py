@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit, urlunsplit
 
-_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.I)
+_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 
 
 def canonicalize(value: str) -> str:
@@ -13,7 +13,7 @@ def canonicalize(value: str) -> str:
     raw = str(value).strip()
     if not raw or any(ord(c) < 32 for c in raw):
         raise ValueError("URL is empty or contains control characters")
-    raw = re.sub(r"^hxxps?://", "https://", raw, flags=re.I).replace("[.]", ".")
+    raw = re.sub(r"^hxxps?://", "https://", raw, flags=re.IGNORECASE).replace("[.]", ".")
     candidate = raw if _SCHEME.match(raw) else "//" + raw
     p = urlsplit(candidate)
     host = (p.hostname or "").lower().rstrip(".")

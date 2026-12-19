@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import math
 import re
 from urllib.parse import urlsplit
@@ -319,7 +320,7 @@ _RE_ALPHA = re.compile(r"[A-Za-z]+")
 _RE_DIGIT = re.compile(r"\d+")
 _RE_TOKEN = re.compile(r"[A-Za-z0-9]+")
 _RE_SUSP_EXT = re.compile(
-    r"\.(?:php|asp|aspx|jsp|cgi|exe|zip|rar|scr|apk|bat|cmd|msi)(?:\?|$)", re.I
+    r"\.(?:php|asp|aspx|jsp|cgi|exe|zip|rar|scr|apk|bat|cmd|msi)(?:\?|$)", re.IGNORECASE
 )
 
 
@@ -493,8 +494,7 @@ def _brand_features(
             if diff_len >= typo:
                 continue
             dist = sum(a != b for a, b in zip(domlow, b2)) + diff_len
-            if dist < typo:
-                typo = dist
+            typo = min(typo, dist)
     return exact, brand_in_sub, brand_in_dom_not_exact, brand_in_path, typo
 
 
@@ -546,7 +546,7 @@ def featurize_one(u: str) -> np.ndarray:
 
     transitions = sum(
         a.isalpha() != b.isalpha() and a.isalnum() and b.isalnum()
-        for a, b in zip(c, c[1:])
+        for a, b in itertools.pairwise(c)
     )
 
     exact_brand, brand_in_sub, brand_in_dom_not_exact, brand_in_path, typo = (
@@ -843,8 +843,8 @@ def reasons(u: str, model: dict | None = None, x_full: np.ndarray | None = None)
                             out.append(
                                 f"character pattern {gram!r} resembles known phishing URLs (contribution {val:.2f})"
                             )
-        except Exception:
-            pass
+        except (AttributeError, KeyError, TypeError, ValueError):
+            out = out
 
         # 2) Top TreeSHAP lexical feature attributions from LightGBM
         try:
@@ -853,21 +853,17 @@ def reasons(u: str, model: dict | None = None, x_full: np.ndarray | None = None)
                 shap_vals = lgbm.booster_.predict(x_full, pred_contrib=True)[0, :-1]
                 fnames = list(model.get("feature_names") or FEATURE_NAMES)
                 if len(shap_vals) == len(fnames):
-                    order = np.argsort(shap_vals)[::-1]
-                    added = 0
-                    for idx in order:
-                        if shap_vals[idx] <= 0.15:
-                            break
+                    top_indices = [
+                        idx for idx in np.argsort(shap_vals)[::-1] if shap_vals[idx] > 0.15
+                    ][:2]
+                    for idx in top_indices:
                         fname = fnames[idx]
                         fval = float(x_full[0, idx])
                         out.append(
                             f"lexical driver: {_human_feature_label(fname, fval)} (SHAP +{shap_vals[idx]:.2f})"
                         )
-                        added += 1
-                        if added >= 2:
-                            break
-        except Exception:
-            pass
+        except (AttributeError, KeyError, TypeError, ValueError):
+            out = out
 
     # Deduplicate while preserving order
     deduped: list[str] = []
