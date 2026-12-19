@@ -4,6 +4,7 @@ import ipaddress
 import itertools
 import math
 import re
+from contextlib import suppress
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -798,7 +799,7 @@ def reasons(u: str, model: dict | None = None, x_full: np.ndarray | None = None)
 
     if model is not None:
         # 1) Top positive n-gram attributions from multi-view or single TF-IDF linear model
-        try:
+        with suppress(AttributeError, KeyError, TypeError, ValueError):
             lr = model.get("lr")
             if lr is not None:
                 if "tfidf_host" in model:
@@ -843,11 +844,9 @@ def reasons(u: str, model: dict | None = None, x_full: np.ndarray | None = None)
                             out.append(
                                 f"character pattern {gram!r} resembles known phishing URLs (contribution {val:.2f})"
                             )
-        except (AttributeError, KeyError, TypeError, ValueError):
-            out = out
 
         # 2) Top TreeSHAP lexical feature attributions from LightGBM
-        try:
+        with suppress(AttributeError, KeyError, TypeError, ValueError):
             lgbm = model.get("lgbm")
             if lgbm is not None and x_full is not None:
                 shap_vals = lgbm.booster_.predict(x_full, pred_contrib=True)[0, :-1]
@@ -862,8 +861,6 @@ def reasons(u: str, model: dict | None = None, x_full: np.ndarray | None = None)
                         out.append(
                             f"lexical driver: {_human_feature_label(fname, fval)} (SHAP +{shap_vals[idx]:.2f})"
                         )
-        except (AttributeError, KeyError, TypeError, ValueError):
-            out = out
 
     # Deduplicate while preserving order
     deduped: list[str] = []
