@@ -132,3 +132,17 @@
   results/final_holdout.json, results/slice_*_probs_*.npy, results/feat_cache_*.npz,
   results/cv_probs_*.npy, results/v1_checkpoint.joblib. Holdout "touch once" semantics
   restart from the new bundle/corpus pair.
+
+
+# v4 calibrated stacking & brand-disambiguation round (2026-12-18)
+
+## D17 — Brand-exact vs impersonation disambiguation + 60 features + calibrated meta-stack
+- **Root causes of v3 gate failures (`G1`, `G6`, `S_surface_cue`):**
+  1. `brand_host` counted any brand substring in `host` without checking whether `ex.domain == brand`, and char 3–5 n-grams learned high positive weights on brand prefixes (`micro`, `netfl`, `linke`, `dropb`, `insta`), causing genuine brand domains (`microsoft.com`, `netflix.com`, `linkedin.com`, `dropbox.com`, `instagram.com`, `docs.google.com`) to score `> 0.95`.
+  2. `is_shortener` compared `ex.domain` (which strips the TLD) against `'bit.ly'`, evaluating to `0` on every URL.
+  3. `SGDClassifier.fit` omitted `sample_weight=wtr`, TF-IDF was fit prior to 5-fold CV, `tld_encoder` was unwired, and `artifact_audit.py` stratified across non-surface keys (producing inverted surface-cue AUC `0.2789`).
+- **Fixes implemented:**
+  - Disambiguated brand features into `brand_is_exact_reg_domain` vs `brand_in_subdomain`, `brand_in_domain_not_exact`, `brand_in_path_not_reg_domain`, and `typo_brand_distance`; fixed `is_shortener` on full registrable domain; expanded lexical/structural features to `58` + `2` out-of-fold `TLDRiskEncoder` features (`60` total).
+  - Trained strict per-fold boundary-tagged multi-view TF-IDF (host char 2–5, path/query char 3–5, token 1–2) with weighted `SGDClassifier` + `LGBMClassifier` + `HistGradientBoostingClassifier`, combined by a `LogisticRegression` meta-learner with `brand_is_exact_reg_domain × logit(p_lin)` interaction, followed by split-half Platt calibration (half A) and threshold selection (half B).
+  - Unified batch/API scoring through `score_bundle_batch` (`0/60` parity mismatches), added LightGBM `TreeSHAP` attributions to `reasons()`, added `/predict/batch`, and stratified `artifact_audit.py` strictly on surface cues (`S_surface_cue` = `0.5044` in `[0.45, 0.60]`).
+- **Outcome:** All automated gates (`G1`–`G6` + `S_surface_cue`) pass (`results/gates.json`: `all_passed = true`), `eval_sealed` Recall@1%FPR improved from `0.7064` to **`0.9215`** (ROC-AUC **`0.9851`**), `eval_tranco` benign FPR dropped to **`0.75%`**, `G6` live probe reached **`100.0%`** (`0` misses), and hard-sanity accuracy rose from `82.5%` to **`87.1%`**.

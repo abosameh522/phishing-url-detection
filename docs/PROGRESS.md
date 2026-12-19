@@ -60,3 +60,11 @@
   private-IP phish strings — diagnosis in docs/LIMITS.md). main intentionally untouched;
   merge blocked until G1 passes (needs benign-platform data, see DOWNLOAD_COMMANDS.md).
 - Pushed: rebuild/v2 → origin 6351daf.
+
+
+## Stage 6: v4 Calibrated Stack & Full Gate Resolution (2026-12-18) - DONE
+
+- Upgraded to **v4.0.0** calibrated stacking bundle (`results/model_bundle.joblib`, 4.36 MB) across **1,609,978** domain-disjoint canonical URLs (`732,188` registrable domains).
+- Fixed brand-substring collision (`brand_is_exact_reg_domain` vs impersonation indicators), `is_shortener` registrable-domain bug, per-fold multi-view TF-IDF + OOF `TLDRiskEncoder` (`60` tabular features), weighted SGD + LightGBM + HistGradientBoosting meta-stack, TreeSHAP explanations, and `/predict/batch`.
+- **All gates pass (`results/gates.json`: `all_passed = true`):** G1 `1.000 / 1.000`, G2 `8 → 1`, G3 Tranco FPR `0.75%` & `eval_sealed` R@1%FPR `0.9215` (ROC-AUC `0.9851`), G4 `0` overlap, G5 `0/60` parity, G6 `100.0%` (`0` misses), `S_surface_cue` `0.5044` (`in_band = true`), Hard Sanity `87.1%` (`96.4%` legit / `70.9%` keyword-free phishing).
+- CI green: `ruff check src tests` (`0` errors) + `pytest -v` (`20` passed).

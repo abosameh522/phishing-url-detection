@@ -197,5 +197,20 @@
       "seconds": 27.9
     }
   },
-  "hard_sanity": null
+  "hard_sanity": {
+    "threshold_mode": "balanced",
+    "threshold": 0.9225264959944525,
+    "overall_accuracy": 0.8708609271523179,
+    "by_label": {
+      "legitimate": {
+        "rows": 192,
+        "accuracy": 0.9635416666666666
+      },
+      "phishing": {
+        "rows": 110,
+        "accuracy": 0.7090909090909091
+      }
+    },
+    "note": "fixtures; run separately from the easy sanity set"
+  }
 }

@@ -1,28 +1,18 @@
 # Interview Q&A
 
-1. **Why group by domain?** URLs from one site are correlated; grouping prevents memorizing hosts.
-2. **What was the v1 failure?** Formatting and collection artifacts, especially `www.` and explicit schemes.
-3. **Why canonicalize?** Equivalent user inputs must produce one representation and one score.
-4. **What is leakage?** Fitting transforms or thresholds on final evaluation data.
-5. **How is the holdout used?** Once, after decisions are frozen.
-6. **Why report recall at fixed FPR?** Operations usually constrain false alarms.
-7. **Why 1%?** Five percent creates too many legitimate interruptions; 5% remains comparison-only.
-8. **What does calibration mean here?** The Platt mapping is checked against this corpus's observed frequencies, but the API calls its output a risk score because corpus prevalence is not deployment prevalence.
-9. **Why no HTML fetching?** It is unsafe and violates the string-only evaluation rule.
-10. **Why lexical features?** They are fast, explainable, and safe for an API.
-11. **What are the limits?** New domains and adversarially crafted URLs can evade lexical rules.
-12. **What is a registrable domain?** The effective second-level domain under the public suffix list.
-13. **Why drop conflicting duplicates?** A contradictory label cannot be resolved without provenance.
-14. **How are thresholds selected?** On validation predictions only.
-15. **Why keep a calibration slice?** It separates risk-score mapping from threshold selection; neither step makes the score a real-world probability.
-16. **What is class imbalance handling?** Balanced class weights during logistic fitting.
-17. **What does the API return?** Probability, class, threshold, canonical URL, reasons, and model version.
-18. **Why a guardrail?** Obvious IP, punycode, and brand-impersonation patterns need a transparent safety floor.
-19. **Does the model resolve DNS?** No.
-20. **Can it detect a compromised legitimate site?** Not reliably from URL text alone.
-21. **Why no Tranco rank feature?** It leaks reputation and changes over time.
-22. **What is cross-source evaluation?** Train on one source family and test on another.
-23. **Why is G3 unavailable here?** A pinned Tranco snapshot and external phishing test were not present.
-24. **How is reproducibility enforced?** `uv.lock`, fixed seeds, scripts, and generated JSON metrics.
-25. **What is the ethical use?** Anti-phishing research and defensive triage only.
-26. **How would you improve it?** Add verified diverse sources, time splits, calibration, and monitored drift.
+1. **Why group splits by registrable domain?** URLs from the same domain share host tokens and path templates; random row splits memorize domains and inflate test metrics.
+2. **What caused the v1 model to collapse out-of-distribution?** Dataset collection artifacts (`www.` and scheme presence differing by source) plus brand-substring collisions that flagged `20.4%` of benign Tranco homepages.
+3. **Why canonicalize first?** Equivalent inputs (`HTTPS://WWW.Google.com:443/` vs `google.com` vs `hxxps://google[.]com`) must map to one representation and identical risk scores.
+4. **How did you fix false positives on real brand sites like `microsoft.com` and `netflix.com`?** By splitting `brand_host` into `brand_is_exact_reg_domain` (exact registrable brand domain with safe/empty subdomain) vs impersonation signals (`brand_in_subdomain`, `brand_in_domain_not_exact`, `brand_in_path_not_reg_domain`) and adding a meta-learner interaction with the linear text logit.
+5. **How is the holdout protected?** Grouped by registrable domain (`109,545` URLs / `49,932` domains) and scored once after features, stacking weights, Platt calibration, and operating thresholds are frozen.
+6. **Why optimize Recall at 1% FPR instead of F1?** Security triage pipelines operate under strict false-alarm budgets; a 5–20% FPR overwhelms analysts and blocks legitimate users.
+7. **Why separate `calibration` into half A and half B?** Half A fits Platt scaling parameters while half B selects `strict` / `balanced` / `sensitive` thresholds without threshold-selection overfitting.
+8. **Why call the output a "risk score" rather than a deployment probability?** Platt calibration aligns scores to this corpus's class mix (`74.8%` phishing), whereas real-world web traffic has a much lower phishing base rate.
+9. **Why never fetch HTML or resolve DNS?** Fetching attacker-controlled URLs introduces SSRF/malware risks, leaks defender telemetry to attackers, adds seconds of latency, and breaks offline reproducibility.
+10. **How do you prevent TF-IDF and TLD encoding leakage during CV?** Both the 3-view `TfidfVectorizer` and `TLDRiskEncoder` are fit strictly inside each `StratifiedGroupKFold` training split, never on full `train_dev` prior to CV.
+11. **What does the surface-cue audit (`S_surface_cue`) check?** It trains a diagnostic classifier using only formatting surface cues and reweights training strata so grouped surface-cue AUC lands inside `[0.45, 0.60]` (`0.5044` verified), preventing shortcut learning and over-correction.
+12. **How are predictions explained to analysts?** `URLModel.reasons()` combines top positive character/token n-gram weights from the linear model with per-URL `TreeSHAP` (`pred_contrib=True`) attributions from LightGBM.
+13. **How do you guarantee serve/eval parity?** Batch evaluation and FastAPI (`/predict`, `/predict/batch`) call the exact same `score_bundle_batch()` code path, verified by `scripts/serve_eval_parity.py` (`0/60` mismatches, `Δ ≤ 1e-6`).
+14. **How is G3 verified?** Against `2,791` domain-disjoint Tranco top-10k partition-B benign homepages (**0.75% FPR** ≤ 2% ceiling) and `116,964` cross-source `eval_sealed` URLs (**0.9215** Recall@1%FPR vs v1's `0.6831`).
+15. **What are the main remaining failure modes?** Compromised legitimate domains, clean SaaS/PaaS paths without lexical anomalies, and short keyword-free newly registered domains (~29% missed on the hard-sanity phishing fixture at 1% FPR).
+16. **How is reproducibility enforced?** Locked dependencies (`uv.lock`), deterministic domain-hash splits, `scripts/render_readme.py` generating README tables directly from `results/*.json`, Ruff linting, and 20 automated pytest checks in CI.
